@@ -1,0 +1,211 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import api from '../api/client';
+import { useCart, resolveClientSlabPrice } from '../context/CartContext';
+
+export default function Cart() {
+  const { items, updateQty, removeFromCart } = useCart();
+  const navigate = useNavigate();
+  const [preview, setPreview] = useState(null);
+
+  useEffect(() => {
+    if (items.length === 0) {
+      setPreview(null);
+      return;
+    }
+    api
+      .post('/orders/preview', {
+        items: items.map((i) => ({ productId: i.product._id, quantity: i.quantity })),
+        buyerState: 'Maharashtra',
+        deliverySpeed: 'standard',
+      })
+      .then((r) => setPreview(r.data.summary))
+      .catch(() => {});
+  }, [items]);
+
+  if (items.length === 0) {
+    return (
+      <div className="container mt-3">
+        <div className="panel" style={{ textAlign: 'center', padding: 40 }}>
+          <h2 className="dk">Your Bulk Cart is Empty</h2>
+          <p className="mut mt-1">Browse our wholesale staples with automatic bulk slab discounts.</p>
+          <Link to="/products" className="btn btn-navy mt-2">
+            Browse Wholesale Catalog
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="container mt-3">
+      <div className="mut mb-2" style={{ fontSize: 12 }}>
+        <Link to="/">Home</Link> / <b className="dk">My Cart ({items.length} items)</b>
+      </div>
+
+      <div className="flex layout-sidebar" style={{ alignItems: 'flex-start', gap: 22 }}>
+        {/* Cart Items Table */}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h1 className="dk mb-2" style={{ fontSize: 20, fontWeight: 900 }}>
+            My Cart ({items.length} bulk items)
+          </h1>
+          <div className="panel" style={{ padding: 0, overflowX: 'auto' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Quantity (MOQ)</th>
+                  <th>Slab Rate</th>
+                  <th>GST</th>
+                  <th style={{ textAlign: 'right' }}>Taxable Amt</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map(({ product, quantity }) => {
+                  const rate = resolveClientSlabPrice(product, quantity);
+                  const line = Math.round(rate * quantity * 100) / 100;
+                  return (
+                    <tr key={product._id}>
+                      <td>
+                        <Link to={`/p/${product.slug}`} className="dk" style={{ fontWeight: 800 }}>
+                          {product.name}
+                        </Link>
+                        <div className="mut" style={{ fontSize: 11.5 }}>
+                          {product.packSize} · MOQ {product.moq} {product.unit}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="flex">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => updateQty(product._id, quantity - 50)}
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            className="input"
+                            style={{ width: 82, textAlign: 'center' }}
+                            min={product.moq}
+                            value={quantity}
+                            onChange={(e) => updateQty(product._id, Number(e.target.value))}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => updateQty(product._id, quantity + 50)}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </td>
+                      <td>
+                        <b>₹{rate}</b>/{product.unit}
+                      </td>
+                      <td>{product.gstRate}%</td>
+                      <td style={{ textAlign: 'right', fontWeight: 800 }} className="dk">
+                        ₹{line.toLocaleString('en-IN')}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => removeFromCart(product._id)}
+                        >
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="between mt-2">
+            <span className="chip chip-ok">✓ All items meet MOQ</span>
+            <Link to="/products" style={{ color: 'var(--navy)', fontWeight: 700, fontSize: 13 }}>
+              + Add more staples
+            </Link>
+          </div>
+        </div>
+
+        {/* Summary & 10/90 Preview (No coupons) */}
+        <aside className="panel summary-col" style={{ width: 350, flexShrink: 0 }}>
+          <h3 className="dk mb-2" style={{ fontSize: 16, fontWeight: 900 }}>
+            Order Summary
+          </h3>
+          {preview ? (
+            <>
+              <div className="between mb-2">
+                <span>Taxable Subtotal</span>
+                <b>₹{preview.subtotal.toLocaleString('en-IN')}</b>
+              </div>
+              <div className="between mb-2">
+                <span>Estimated GST</span>
+                <b>₹{preview.totalGst.toLocaleString('en-IN')}</b>
+              </div>
+              <div className="between mb-2">
+                <span>Bulk Freight Delivery</span>
+                <b>{preview.deliveryFee === 0 ? 'FREE' : `₹${preview.deliveryFee.toLocaleString('en-IN')}`}</b>
+              </div>
+              <div
+                className="between"
+                style={{
+                  borderTop: '1px solid var(--line)',
+                  paddingTop: 10,
+                  marginTop: 8,
+                  fontSize: 16,
+                  fontWeight: 900,
+                  color: 'var(--dark)',
+                }}
+              >
+                <span>Order Total (incl. GST)</span>
+                <span>₹{preview.grandTotal.toLocaleString('en-IN')}</span>
+              </div>
+
+              <div className="mt-2" style={{ borderTop: '1px dashed var(--line)', paddingTop: 12 }}>
+                <div className="mut" style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: 1 }}>
+                  HOW YOU PAY — {preview.advancePercent} / {preview.balancePercent} SPLIT
+                </div>
+                <div className="split-now mt-1">
+                  <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--org-d)' }}>
+                    NOW · {preview.advancePercent}% ADVANCE VIA RAZORPAY
+                  </div>
+                  <div style={{ fontSize: 19, fontWeight: 900, color: 'var(--dark)' }}>
+                    ₹{preview.advanceAmount.toLocaleString('en-IN')}
+                  </div>
+                  <div className="mut" style={{ fontSize: 11 }}>
+                    Submits your order request to Admin
+                  </div>
+                </div>
+                <div className="split-later mt-1">
+                  <div className="mut" style={{ fontSize: 10, fontWeight: 800 }}>
+                    AFTER ADMIN APPROVAL · {preview.balancePercent}% BALANCE
+                  </div>
+                  <div style={{ fontSize: 19, fontWeight: 900, color: 'var(--dark)' }}>
+                    ₹{preview.balanceAmount.toLocaleString('en-IN')}
+                  </div>
+                  <div className="mut" style={{ fontSize: 11 }}>
+                    Unlocks once Admin approves — payable before or after delivery
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-org btn-block mt-2"
+                onClick={() => navigate('/checkout')}
+              >
+                Proceed to Checkout — Pay ₹{preview.advanceAmount.toLocaleString('en-IN')}
+              </button>
+            </>
+          ) : (
+            <p className="mut">Calculating bulk slabs &amp; GST...</p>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}

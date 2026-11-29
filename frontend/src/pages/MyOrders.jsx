@@ -1,0 +1,288 @@
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import api from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import RazorpayModal from '../components/RazorpayModal';
+
+export default function MyOrders() {
+  const { user } = useAuth();
+  const [orders, setOrders] = useState([]);
+  const [tab, setTab] = useState('ALL');
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  // Balance payment modal state
+  const [activeOrder, setActiveOrder] = useState(null);
+  const [rzpData, setRzpData] = useState(null);
+
+  // Cancel / Return modal state
+  const [actionModal, setActionModal] = useState(null); // { type: 'cancel'|'return', order }
+  const [reason, setReason] = useState('');
+
+  const loadOrders = async () => {
+    try {
+      const { data } = await api.get('/orders/my');
+      setOrders(data.orders || []);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadOrders();
+  }, []);
+
+  const filtered = orders.filter((o) => {
+    if (tab === 'ALL') return true;
+    if (tab === 'PENDING_APPROVAL') return o.status === 'PENDING_ADMIN_APPROVAL';
+    if (tab === 'PAY_90') return o.balancePayment.unlocked && o.balancePayment.status !== 'PAID' && !['CANCELLED', 'RETURNED'].includes(o.status);
+    if (tab === 'COMPLETED') return o.paymentStatus === 'PAID_IN_FULL';
+    if (tab === 'CANCEL_RETURN') return ['CANCEL_REQUESTED', 'CANCELLED', 'RETURN_REQUESTED', 'RETURNED'].includes(o.status);
+    return true;
+  });
+
+  const startBalancePayment = async (order) => {
+    setErr('');
+    setMsg('');
+    try {
+      const { data } = await api.post(`/orders/${order._id}/create-balance-payment`);
+      setActiveOrder(data.order);
+      setRzpData(data.razorpay);
+    } catch (e) {
+      setErr(e.response?.data?.error || 'Could not initiate 90% payment.');
+    }
+  };
+
+  const handleBalanceSuccess = async (payload) => {
+    try {
+      await api.post(`/orders/${activeOrder._id}/verify-balance`, payload);
+      setRzpData(null);
+      setActiveOrder(null);
+      setMsg('90% balance payment verified! Your order is now PAID IN FULL and your GST PDF invoice is ready.');
+      loadOrders();
+    } catch (e) {
+      setErr(e.response?.data?.error || 'Balance verification failed.');
+    }
+  };
+
+  const submitCancelOrReturn = async (e) => {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    try {
+      const endpoint =
+        actionModal.type === 'cancel'
+          ? `/orders/${actionModal.order._id}/cancel`
+          : `/orders/${actionModal.order._id}/return`;
+      await api.post(endpoint, { reason });
+      setActionModal(null);
+      setReason('');
+      setMsg(`Your ${actionModal.type} request has been submitted to Admin.`);
+      loadOrders();
+    } catch (e2) {
+      setErr(e2.response?.data?.error || 'Request failed.');
+    }
+  };
+
+  return (
+    <div className="container mt-3">
+      <div className="between mb-2">
+        <h1 className="dk" style={{ fontSize: 22, fontWeight: 900 }}>
+          My Orders ({orders.length})
+        </h1>
+        <Link to="/products" className="btn btn-navy btn-sm">
+          + New Bulk Order
+        </Link>
+      </div>
+
+      {msg && <div className="alert alert-ok">{msg}</div>}
+      {err && <div className="alert alert-err">{err}</div>}
+
+      <div className="flex mb-2" style={{ flexWrap: 'wrap' }}>
+        {[
+          ['ALL', `All (${orders.length})`],
+          ['PENDING_APPROVAL', 'Pending Admin Approval'],
+          ['PAY_90', '90% Payment Unlocked'],
+          ['COMPLETED', 'Paid in Full'],
+          ['CANCEL_RETURN', 'Cancel / Return'],
+        ].map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={`btn btn-sm ${tab === key ? 'btn-navy' : ''}`}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <div className="panel">Loading orders...</div>
+      ) : filtered.length === 0 ? (
+        <div className="panel">No orders in this category yet.</div>
+      ) : (
+        filtered.map((o) => {
+          const canPay90 =
+            o.balancePayment.unlocked &&
+            o.balancePayment.status !== 'PAID' &&
+            !['CANCELLED', 'RETURNED'].includes(o.status);
+          const canCancel = ['PENDING_ADMIN_APPROVAL', 'CONFIRMED'].includes(o.status);
+          const canReturn = ['DELIVERED', 'COMPLETED'].includes(o.status);
+
+          return (
+            <div key={o._id} className="panel mb-2">
+              <div className="between">
+                <div className="flex" style={{ flexWrap: 'wrap' }}>
+                  <b className="dk" style={{ fontSize: 15 }}>
+                    {o.orderNumber}
+                  </b>
+                  <span className="mut" style={{ fontSize: 12 }}>
+                    Placed {new Date(o.createdAt).toLocaleDateString('en-IN')}
+                  </span>
+                  <span className="chip chip-navy">{o.status.replace(/_/g, ' ')}</span>
+                  {o.refund?.status === 'PROCESSED' && (
+                    <span className="chip chip-ok">
+                      Refunded ₹{o.refund.amount.toLocaleString('en-IN')}
+                    </span>
+                  )}
+                </div>
+                <b className="dk" style={{ fontSize: 16 }}>
+                  ₹{o.grandTotal.toLocaleString('en-IN')}
+                </b>
+              </div>
+
+              <div className="mut mt-1" style={{ fontSize: 12.5 }}>
+                {o.items.map((it) => `${it.name} (${it.quantity} ${it.unit})`).join(' · ')}
+              </div>
+
+              {/* 10/90 Payment Status Bar */}
+              <div
+                className="flex mt-2"
+                style={{
+                  flexWrap: 'wrap',
+                  padding: '10px 12px',
+                  background: '#F7F8FA',
+                  border: '1px dashed var(--line-d)',
+                  borderRadius: 6,
+                }}
+              >
+                <span className="chip chip-ok">
+                  10% · ₹{o.advancePayment.amount.toLocaleString('en-IN')} — {o.advancePayment.status} ✓
+                </span>
+                <span className="mut">+</span>
+                {o.balancePayment.status === 'PAID' ? (
+                  <span className="chip chip-ok">
+                    90% · ₹{o.balancePayment.amount.toLocaleString('en-IN')} — PAID ✓
+                  </span>
+                ) : o.balancePayment.unlocked ? (
+                  <span className="chip chip-org">
+                    90% · ₹{o.balancePayment.amount.toLocaleString('en-IN')} — UNLOCKED (Pay before or after delivery)
+                  </span>
+                ) : (
+                  <span className="chip">
+                    90% · ₹{o.balancePayment.amount.toLocaleString('en-IN')} — LOCKED (Awaiting Admin approval)
+                  </span>
+                )}
+              </div>
+
+              {/* Actions */}
+              <div className="flex mt-2" style={{ flexWrap: 'wrap' }}>
+                {canPay90 && (
+                  <button
+                    type="button"
+                    className="btn btn-org btn-sm"
+                    onClick={() => startBalancePayment(o)}
+                  >
+                    Pay 90% Balance — ₹{o.balancePayment.amount.toLocaleString('en-IN')}
+                  </button>
+                )}
+                <Link to={`/invoice/${o._id}`} className="btn btn-sm">
+                  View GST Invoice
+                </Link>
+                <a
+                  href={`${import.meta.env.VITE_API_URL || '/api'}/orders/${o._id}/invoice-pdf`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-navy btn-sm"
+                >
+                  Download PDF Invoice
+                </a>
+                {canCancel && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setActionModal({ type: 'cancel', order: o })}
+                  >
+                    Cancel Order
+                  </button>
+                )}
+                {canReturn && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setActionModal({ type: 'return', order: o })}
+                  >
+                    Request Return
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })
+      )}
+
+      {/* 90% Balance Razorpay Modal */}
+      <RazorpayModal
+        open={Boolean(rzpData && activeOrder)}
+        title="90% Balance Payment"
+        subtitle={`Order ${activeOrder?.orderNumber || ''} · Approved by Admin`}
+        amountInr={activeOrder?.balancePayment?.amount}
+        orderTotalInr={activeOrder?.grandTotal}
+        razorpayData={rzpData}
+        buyer={user}
+        onSuccess={handleBalanceSuccess}
+        onFailure={(message) => setErr(message)}
+        onClose={() => setRzpData(null)}
+      />
+
+      {/* Cancel / Return Modal */}
+      {actionModal && (
+        <div className="modal-backdrop">
+          <div className="modal-box" style={{ padding: 20 }}>
+            <div className="between mb-2">
+              <h3 className="dk">
+                {actionModal.type === 'cancel' ? 'Cancel Order Request' : 'Return Order Request'} —{' '}
+                {actionModal.order.orderNumber}
+              </h3>
+              <button type="button" className="btn btn-sm" onClick={() => setActionModal(null)}>
+                ✕
+              </button>
+            </div>
+            <form onSubmit={submitCancelOrReturn}>
+              <label className="label">Reason</label>
+              <textarea
+                className="input"
+                rows={3}
+                required
+                minLength={5}
+                placeholder="Explain your cancellation or return reason..."
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+              <div className="flex mt-2" style={{ justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-sm" onClick={() => setActionModal(null)}>
+                  Close
+                </button>
+                <button type="submit" className="btn btn-danger btn-sm">
+                  Submit Request
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
